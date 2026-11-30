@@ -114,11 +114,17 @@ class _WebViewScreenState extends State<WebViewScreen>
     if (state == AppLifecycleState.resumed) {
       _decoderSuspendTimer?.cancel();
       _decoderSuspendTimer = null;
-      if (_decoderSuspended) {
+      final wasSuspended = _decoderSuspended;
+      if (wasSuspended) {
         _decoderSuspended = false;
         _setDecoderActive(true);
+        // 长挂起(≥30s)走过解码器关闭,页面自愈可能失败;短切回不打扰
+        // (f2257e2 定案)。探测驱动恢复,跳过无条件 JS kick。
+        Future.delayed(const Duration(seconds: 2), () {
+          if (mounted) _kickStreamAwake(skipKick: true);
+        });
       }
-      // 画布冻结自愈:Kick 视频管线,再推剪贴板图片。
+      // 画布冻结自愈:长挂起才探测恢复,短切回不打扰,再推剪贴板图片。
       // ⚠️ 2026-11-15 定案:恢复链 kick 全禁。二分实锤(NO_INJECT+无 kick
       // 4/4 活;NO_INJECT+kick 轮2+ 全冻)——本客户端任何 resume 期的页内
       // 干预(synthetic visibilitychange / Document.prototype.hidden 覆写 /
@@ -150,12 +156,13 @@ class _WebViewScreenState extends State<WebViewScreen>
   /// = 合成层死锁 → 只有此时才 nudge(app 级 hide/unhide,有闪烁且
   /// unhide 竞态会把 app 卡隐藏,不能无脑跑)→ 复测仍死 → reload 保底。
   /// idle 屏 damage-only 无帧,探测天然免疫误判。
-  Future<void> _kickStreamAwake() async {
+  /// 长挂起恢复(skipKick=true)跳过 kick 和 nudge(不抢焦点),只留探测+reload。
+  Future<void> _kickStreamAwake({bool skipKick = false}) async {
     final c = _controller;
     if (c == null || !mounted || _streamKickBusy) return;
     _streamKickBusy = true;
     try {
-      await _kickStreamAwakeInner(c);
+      await _kickStreamAwakeInner(c, skipKick: skipKick);
     } finally {
       _streamKickBusy = false;
     }
@@ -181,13 +188,17 @@ class _WebViewScreenState extends State<WebViewScreen>
     }
   }
 
-  Future<void> _kickStreamAwakeInner(InAppWebViewController c) async {
-    // 1) JS kick:hidden 翻转 + visibilitychange + START_VIDEO + guard 循环
-    try {
-      final r = await c.evaluateJavascript(source: buildStreamAwakeScript());
-      debugPrint('[stream] awake kick: $r');
-    } catch (e) {
-      debugPrint('[stream] awake kick failed: $e');
+  Future<void> _kickStreamAwakeInner(InAppWebViewController c,
+      {bool skipKick = false}) async {
+    // 长挂起恢复跳过此步:无条件 kick 破坏页面自愈(f2257e2),只留探测+nudge+reload。
+    if (!skipKick) {
+      // 1) JS kick:hidden 翻转 + visibilitychange + START_VIDEO + guard 循环
+      try {
+        final r = await c.evaluateJavascript(source: buildStreamAwakeScript());
+        debugPrint('[stream] awake kick: $r');
+      } catch (e) {
+        debugPrint('[stream] awake kick failed: $e');
+      }
     }
     // 2) 探测:先等 snackbar/舞步消停,再看数据与像素
     await Future<void>.delayed(const Duration(milliseconds: 1500));
@@ -203,7 +214,10 @@ class _WebViewScreenState extends State<WebViewScreen>
     debugPrint('[stream] screen $h1 vs $h2');
     if (h1.isEmpty || h1 != h2) return; // 像素在动 = 活
 
-    // 3) 冻结实锤 → nudge(唯一有副作用的一步)
+    // 3) 冻结实锤 → nudge(唯一有副作用的一步)。
+    // 长挂起恢复(skipKick)跳过:app 级 hide/unhide 把焦点弹回上一个应用，
+    // 体感像本应用崩了。直接落到第 4 步 reload，页面重建即恢复，不抢焦点。
+    if (!skipKick) {
     debugPrint('[stream] FROZEN (frames flowing, pixels static) -> nudge');
     try {
       await _wkNudgeChannel.invokeMethod<void>('nudge');
@@ -220,6 +234,7 @@ class _WebViewScreenState extends State<WebViewScreen>
     if (h3.isNotEmpty && h3 != h4) {
       _showSnack('画面已恢复');
       return;
+    }
     }
     // 4) 保底 reload
     _showSnack('画面冻结,自动刷新恢复…');
