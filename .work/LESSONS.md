@@ -69,3 +69,9 @@
 - **冻屏类 bug 判活协议**:≥4 轮复测(有首轮活次轮冻的状态累积);探针必须主动制造变化;测试产物放 `~/` 并校验存在(/tmp 清理器+双空 md5 假判冻);窗口坐标 OCR 锚点自证;首击会被激活吞。
 - **SELKIES_NO_INJECT 只管 UserScript**,evaluateJavascript 照跑——二分时必须分别关。
 - **连续盲改不如一次严格二分**:多假设瀑布(5 代"修复")不如 5 轮 A/B,后者 40 分钟定案。
+
+## 2026-11-30(长挂起冻屏恢复:v5.6.22)
+
+- **长挂起(≥30s)切回冻屏≠短切回冻屏**:30s 路径关了解码器,页面自愈可能失败;resume 零恢复=必冻。修=仅 `wasSuspended` 的切回跑探测恢复,短切回零打扰(f2257e2 定案保留)。
+- **nudge 的 hide/unhide 会抢焦点**:帧涌+像素不动判冻后 nudge 把焦点弹回上一个应用,体感像本应用崩了。**对策**:长挂起恢复路跳过 nudge,只 reload(页面重建即恢复,不抢焦点);nudge 通道保留给其它路径。
+- **精简环境本地构建一次配齐五件套**:①`flutter config --enable-macos-desktop`;②`flutter create --platforms=macos .` 现场生成 runner(自家 `MainFlutterWindow.swift` 不动,CI 同法);③CI 的 10.15 bump 照做(ASWebAuthentication 要 10.15+);④外置 Xcode 用 `DEVELOPER_DIR` 指过去免 sudo;⑤`brew install cocoapods`。缺一即编不过,认准一次配齐。
